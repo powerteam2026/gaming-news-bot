@@ -6,26 +6,24 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 
+# შენი ვებჰუკი ჩაშენებულია
 WEBHOOK = "https://discord.com/api/webhooks/1586704963910762589/WUafQi8yQ9GcJjROamAGHZVHUegJmKETYRjiRPFjplboaxwz3xfqO1tVN552b0cxrOxW"
 
 STATE_FILE = "state/seen.json"
-MAX_PER_RUN = 4          # ერთ გაშვებაზე მაქსიმუმ 4 პოსტი (სერვერი არ გადაიტვირთოს)
-MAX_PENDING = 40         # რიგში მაქსიმუმ 40 ამბავი
-MAX_SEEN = 1500          # დამახსოვრებული ID-ების ლიმიტი
+MAX_PER_RUN = 6       # ერთ გაშვებაზე მაქსიმუმ 6 პოსტი
+MAX_PENDING = 50      # რიგში მაქსიმუმ 50 ამბავი
+MAX_SEEN = 1500       # დამახსოვრებული ID-ების ლიმიტი
+HOURS_WINDOW = 24     # მხოლოდ ბოლო 24 საათის (დღევანდელი) ამბები
 
 FEEDS = [
-    # Google News - Brawl Stars
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=en-US&gl=US&ceid=US:en",
-    # განახლებები / Brawl Talk / ახალი ბრაულერი
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28update+OR+%22Brawl+Talk%22+OR+%22new+brawler%22%29&hl=en-US&gl=US&ceid=US:en",
-    # უფასო შოპი / კოდები / საჩუქრები
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28%22free+shop%22+OR+%22free+gift%22+OR+%22free+reward%22+OR+%22redeem+code%22%29&hl=en-US&gl=US&ceid=US:en",
-    # რუსული უფასო/სიახლეები
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28%D0%B1%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE+OR+%D0%BF%D0%BE%D0%B4%D0%B0%D1%80%D0%BE%D0%BA+OR+%D0%BE%D0%B1%D0%BD%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%B8%D0%B5%29&hl=ru&gl=RU&ceid=RU:ru",
-    # Reddit - ახალი პოსტები (ფოტოებით)
     "https://www.reddit.com/r/Brawlstars/new/.rss",
-    # Reddit - უფასო/კოდები/განახლებები
     "https://www.reddit.com/r/Brawlstars/search.rss?q=free+shop+OR+gift+OR+code+OR+update+OR+brawl+talk&restrict_sr=1&sort=new",
 ]
 
@@ -44,7 +42,7 @@ UPDATE_WORDS = (
 )
 
 
-def clean_text(text, max_len=180):
+def clean_text(text, max_len=160):
     if not text:
         return ""
     text = html.unescape(text)
@@ -58,8 +56,37 @@ def clean_text(text, max_len=180):
 
 
 def norm_key(title):
-    t = re.sub(r"[^a-z0-9ა-ჰ]+", "", title.lower())
+    t = re.sub(r"[^a-z0-9\u10d0-\u10ff]+", "", title.lower())
     return "t:" + t[:70]
+
+
+def parse_date(text):
+    if not text:
+        return None
+    text = text.strip()
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def is_today(dt):
+    if dt is None:
+        return False
+    now = datetime.now(timezone.utc)
+    if dt > now + timedelta(hours=2):
+        return False
+    return (now - dt) <= timedelta(hours=HOURS_WINDOW)
 
 
 def extract_image(elem):
@@ -100,17 +127,19 @@ def parse_feed(xml_data):
     root = ET.fromstring(xml_data)
     out = []
 
-    # RSS 2.0
     for item in root.findall(".//item"):
         title = clean_text(item.findtext("title") or "", 120)
         link = (item.findtext("link") or "").strip()
         guid = (item.findtext("guid") or link).strip()
-        desc = clean_text(item.findtext("description") or "", 180)
+        desc = clean_text(item.findtext("description") or "", 160)
         img = extract_image(item)
+        pub = parse_date(item.findtext("pubDate"))
         if title and link:
-            out.append({"id": guid, "title": title, "link": link, "desc": desc, "img": img})
+            out.append({
+                "id": guid, "title": title, "link": link,
+                "desc": desc, "img": img, "date": pub
+            })
 
-    # Atom (Reddit)
     ns = {"a": "http://www.w3.org/2005/Atom"}
     for entry in root.findall(".//a:entry", ns):
         title = clean_text(entry.findtext("a:title", default="", namespaces=ns) or "", 120)
@@ -119,10 +148,16 @@ def parse_feed(xml_data):
         guid = (entry.findtext("a:id", default=link, namespaces=ns) or link).strip()
         raw_desc = entry.findtext("a:content", default="", namespaces=ns) or \
                    entry.findtext("a:summary", default="", namespaces=ns) or ""
-        desc = clean_text(raw_desc, 180)
+        desc = clean_text(raw_desc, 160)
         img = extract_image(entry)
+        published = entry.findtext("a:published", default="", namespaces=ns) or \
+                    entry.findtext("a:updated", default="", namespaces=ns)
+        pub = parse_date(published)
         if title and link:
-            out.append({"id": guid, "title": title, "link": link, "desc": desc, "img": img})
+            out.append({
+                "id": guid, "title": title, "link": link,
+                "desc": desc, "img": img, "date": pub
+            })
 
     return out
 
@@ -153,7 +188,7 @@ def send_to_discord(item):
         "color": color,
     }
     if item["desc"] and item["desc"].lower() not in item["title"].lower():
-        embed["description"] = item["desc"][:180]
+        embed["description"] = item["desc"][:160]
     elif is_free:
         embed["description"] = "უფასო შეთავაზება / საჩუქარი Brawl Stars-ში 🎁"
     elif is_update:
@@ -170,8 +205,7 @@ def send_to_discord(item):
     }).encode("utf-8")
 
     req = urllib.request.Request(
-        WEBHOOK,
-        data=payload,
+        WEBHOOK, data=payload,
         headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
         method="POST",
     )
@@ -191,7 +225,12 @@ def load_state():
                 data = json.load(f)
             if isinstance(data, dict):
                 seen = [str(x) for x in data.get("seen", [])]
-                pending = list(data.get("pending", []))
+                raw_pending = list(data.get("pending", []))
+                for p in raw_pending:
+                    dt = parse_date(p.get("date") or "")
+                    if is_today(dt):
+                        p["date"] = dt.isoformat()
+                        pending.append(p)
             elif isinstance(data, list):
                 seen = [str(x) for x in data]
         except Exception:
@@ -201,15 +240,20 @@ def load_state():
 
 def save_state(seen, pending):
     os.makedirs("state", exist_ok=True)
+    out_pending = []
+    for p in pending[:MAX_PENDING]:
+        d = p.get("date")
+        if isinstance(d, datetime):
+            d = d.isoformat()
+        out_pending.append({**p, "date": d})
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"seen": seen[-MAX_SEEN:], "pending": pending[:MAX_PENDING]}, f, ensure_ascii=False, indent=2)
+        json.dump({"seen": seen[-MAX_SEEN:], "pending": out_pending}, f, ensure_ascii=False, indent=2)
 
 
 def main():
     if not WEBHOOK or "/api/webhooks/" not in WEBHOOK:
         raise RuntimeError("ვებჰუკის ლინკი არასწორია")
 
-    first_run = not os.path.exists(STATE_FILE)
     seen, pending = load_state()
     seen_set = set(seen)
     pending_ids = {p["id"] for p in pending}
@@ -225,6 +269,8 @@ def main():
             for item in parse_feed(raw):
                 if not is_relevant(item):
                     continue
+                if not is_today(item["date"]):
+                    continue
                 tk = norm_key(item["title"])
                 if item["id"] in seen_set or item["id"] in pending_ids:
                     continue
@@ -233,6 +279,7 @@ def main():
                 seen_set.add(tk)
                 pending_titles.add(tk)
                 pending_ids.add(item["id"])
+                item["date"] = item["date"].isoformat()
                 fresh.append(item)
         except Exception as e:
             print(f"Feed error: {e}")
@@ -240,20 +287,15 @@ def main():
     if fetched_ok == 0:
         raise RuntimeError("ვერცერთი წყარო ვერ ჩაიტვირთა")
 
-    # პირველ გაშვებაზე ძველი ისტორიით არ ვიტვირთოთ: მხოლოდ ბოლო 3 ავიღოთ
-    if first_run:
-        pending = fresh[-3:]
-        for it in fresh[:-3]:
-            seen.append(it["id"])
-            seen.append(norm_key(it["title"]))
-    else:
-        pending.extend(fresh)
-
+    pending.extend(fresh)
     pending = pending[:MAX_PENDING]
 
     sent_count = 0
     remaining = []
     for item in pending:
+        dt = parse_date(item.get("date") or "")
+        if not is_today(dt):
+            continue
         if sent_count >= MAX_PER_RUN:
             remaining.append(item)
             continue
@@ -263,7 +305,7 @@ def main():
             seen.append(item["id"])
             seen.append(norm_key(item["title"]))
             sent_count += 1
-            time.sleep(2.5)
+            time.sleep(2.0)
         except Exception as e:
             print(f"Discord error: {e}")
             remaining.append(item)
