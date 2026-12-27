@@ -12,17 +12,20 @@ from email.utils import parsedate_to_datetime
 WEBHOOK = "https://discord.com/api/webhooks/1586704963910762589/WUafQi8yQ9GcJjROamAGHZVHUegJmKETYRjiRPFjplboaxwz3xfqO1tVN552b0cxrOxW"
 
 STATE_FILE = "state/seen.json"
-MAX_PER_RUN = 6
-MAX_PENDING = 50
+MAX_PER_RUN = 5
+MAX_PENDING = 40
 MAX_SEEN = 1500
-HOURS_WINDOW = 24
+HOURS_WINDOW = 48
+
+DEFAULT_IMG = "https://cdn.brawlify.com/brawlers/borderless/16000000.png"
 
 FEEDS = [
-    "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28update+OR+%22Brawl+Talk%22+OR+%22new+brawler%22%29&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28%22free+shop%22+OR+%22free+gift%22+OR+%22free+reward%22+OR+%22redeem+code%22%29&hl=en-US&gl=US&ceid=US:en",
-    "https://www.reddit.com/r/Brawlstars/new/.rss",
-    "https://www.reddit.com/r/Brawlstars/search.rss?q=free+shop+OR+gift+OR+code+OR+update+OR+brawl+talk&restrict_sr=1&sort=new",
+    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+when:2d&hl=en-US&gl=US&ceid=US:en",
+    "https://news.google.com/rss/search?q=%22Brawl+Talk%22+OR+%22Brawl+Stars+update%22+when:3d&hl=en-US&gl=US&ceid=US:en",
+    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28free+OR+gift+OR+code+OR+shop%29+when:3d&hl=en-US&gl=US&ceid=US:en",
+    "https://www.dexerto.com/feed/",
+    "https://dotesports.com/feed",
+    "https://www.gosunoob.com/feed/",
 ]
 
 HEADERS = {
@@ -30,12 +33,8 @@ HEADERS = {
                   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 }
 
-FREE_WORDS = (
-    "free shop", "free gift", "free reward", "daily gift", "redeem", "code", "gift"
-)
-UPDATE_WORDS = (
-    "update", "brawl talk", "new brawler", "balance", "patch", "season", "rework", "release"
-)
+FREE_WORDS = ("free shop", "free gift", "free reward", "daily gift", "redeem", "code", "gift", "free")
+UPDATE_WORDS = ("update", "brawl talk", "new brawler", "balance", "patch", "season", "rework", "release")
 
 
 def clean_text(text, max_len=160):
@@ -85,6 +84,10 @@ def is_today(dt):
     return (now - dt) <= timedelta(hours=HOURS_WINDOW)
 
 
+def is_english(text):
+    return not any("\u0400" <= ch <= "\u04FF" for ch in text)
+
+
 def extract_image(elem):
     for child in elem.iter():
         tag = child.tag.lower()
@@ -102,14 +105,27 @@ def extract_image(elem):
             for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif")
         ):
             return url
-        if "i.redd.it" in url or "preview.redd.it" in url or "external-preview.redd.it" in url:
-            return url
     for child in elem.iter():
         if child.tag.lower() in ("description", "content", "summary"):
             m = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', child.text or "", re.I)
             if m:
                 u = m.group(1)
                 return ("https:" + u) if u.startswith("//") else u
+    return None
+
+
+def fetch_og_image(url):
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = resp.read(200000).decode("utf-8", "ignore")
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', data, re.I)
+        if not m:
+            m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', data, re.I)
+        if m:
+            return html.unescape(m.group(1))
+    except Exception:
+        pass
     return None
 
 
@@ -131,10 +147,7 @@ def parse_feed(xml_data):
         img = extract_image(item)
         pub = parse_date(item.findtext("pubDate"))
         if title and link:
-            out.append({
-                "id": guid, "title": title, "link": link,
-                "desc": desc, "img": img, "date": pub
-            })
+            out.append({"id": guid, "title": title, "link": link, "desc": desc, "img": img, "date": pub})
 
     ns = {"a": "http://www.w3.org/2005/Atom"}
     for entry in root.findall(".//a:entry", ns):
@@ -150,10 +163,7 @@ def parse_feed(xml_data):
                     entry.findtext("a:updated", default="", namespaces=ns)
         pub = parse_date(published)
         if title and link:
-            out.append({
-                "id": guid, "title": title, "link": link,
-                "desc": desc, "img": img, "date": pub
-            })
+            out.append({"id": guid, "title": title, "link": link, "desc": desc, "img": img, "date": pub})
 
     return out
 
@@ -161,14 +171,9 @@ def parse_feed(xml_data):
 def is_relevant(item):
     text = (item["title"] + " " + item["desc"]).lower()
     link = item["link"].lower()
-    if "reddit.com/r/brawlstars" in link:
-        return True
-    return any(w in text for w in ("brawl stars", "brawl talk", "brawler", "supercell"))
-
-
-def is_english_or_neutral(text):
-    # რუსული/კირილიცას ასოები არ უნდა იყოს
-    return not any("\u0400" <= ch <= "\u04FF" for ch in text)
+    if "news.google.com" in link:
+        return any(w in text for w in ("brawl stars", "brawl talk", "brawler"))
+    return any(w in text for w in ("brawl stars", "brawl talk", "brawler"))
 
 
 def send_to_discord(item):
@@ -183,10 +188,17 @@ def send_to_discord(item):
     else:
         prefix, color = "📰 ", 0x3498DB
 
+    img = item.get("img")
+    if not img:
+        img = fetch_og_image(item["link"])
+    if not img:
+        img = DEFAULT_IMG
+
     embed = {
         "title": prefix + item["title"][:240],
         "url": item["link"],
         "color": color,
+        "image": {"url": img},
     }
     if item["desc"] and item["desc"].lower() not in item["title"].lower():
         embed["description"] = item["desc"][:160]
@@ -196,9 +208,6 @@ def send_to_discord(item):
         embed["description"] = "New update or news about Brawl Stars 🔥"
     else:
         embed["description"] = "New info from Brawl Stars 🎮"
-
-    if item["img"]:
-        embed["image"] = {"url": item["img"]}
 
     payload = json.dumps({
         "username": "Brawl Stars News",
@@ -229,7 +238,7 @@ def load_state():
                 raw_pending = list(data.get("pending", []))
                 for p in raw_pending:
                     dt = parse_date(p.get("date") or "")
-                    if is_today(dt) and is_english_or_neutral(p.get("title", "") + " " + p.get("desc", "")):
+                    if is_today(dt):
                         p["date"] = dt.isoformat()
                         pending.append(p)
             elif isinstance(data, list):
@@ -270,9 +279,9 @@ def main():
             for item in parse_feed(raw):
                 if not is_relevant(item):
                     continue
-                if not is_today(item["date"]):
+                if not is_english(item["title"] + " " + item["desc"]):
                     continue
-                if not is_english_or_neutral(item["title"] + " " + item["desc"]):
+                if not is_today(item["date"]):
                     continue
                 tk = norm_key(item["title"])
                 if item["id"] in seen_set or item["id"] in pending_ids:
@@ -285,7 +294,7 @@ def main():
                 item["date"] = item["date"].isoformat()
                 fresh.append(item)
         except Exception as e:
-            print(f"Feed error: {e}")
+            print(f"Feed error [{url}]: {e}")
 
     if fetched_ok == 0:
         raise RuntimeError("ვერცერთი წყარო ვერ ჩაიტვირთა")
@@ -298,8 +307,6 @@ def main():
     for item in pending:
         dt = parse_date(item.get("date") or "")
         if not is_today(dt):
-            continue
-        if not is_english_or_neutral(item["title"] + " " + item["desc"]):
             continue
         if sent_count >= MAX_PER_RUN:
             remaining.append(item)
