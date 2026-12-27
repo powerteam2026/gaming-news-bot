@@ -9,20 +9,18 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 
-# შენი ვებჰუკი ჩაშენებულია
 WEBHOOK = "https://discord.com/api/webhooks/1586704963910762589/WUafQi8yQ9GcJjROamAGHZVHUegJmKETYRjiRPFjplboaxwz3xfqO1tVN552b0cxrOxW"
 
 STATE_FILE = "state/seen.json"
-MAX_PER_RUN = 6       # ერთ გაშვებაზე მაქსიმუმ 6 პოსტი
-MAX_PENDING = 50      # რიგში მაქსიმუმ 50 ამბავი
-MAX_SEEN = 1500       # დამახსოვრებული ID-ების ლიმიტი
-HOURS_WINDOW = 24     # მხოლოდ ბოლო 24 საათის (დღევანდელი) ამბები
+MAX_PER_RUN = 6
+MAX_PENDING = 50
+MAX_SEEN = 1500
+HOURS_WINDOW = 24
 
 FEEDS = [
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28update+OR+%22Brawl+Talk%22+OR+%22new+brawler%22%29&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28%22free+shop%22+OR+%22free+gift%22+OR+%22free+reward%22+OR+%22redeem+code%22%29&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+%28%D0%B1%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE+OR+%D0%BF%D0%BE%D0%B4%D0%B0%D1%80%D0%BE%D0%BA+OR+%D0%BE%D0%B1%D0%BD%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%B8%D0%B5%29&hl=ru&gl=RU&ceid=RU:ru",
     "https://www.reddit.com/r/Brawlstars/new/.rss",
     "https://www.reddit.com/r/Brawlstars/search.rss?q=free+shop+OR+gift+OR+code+OR+update+OR+brawl+talk&restrict_sr=1&sort=new",
 ]
@@ -33,12 +31,10 @@ HEADERS = {
 }
 
 FREE_WORDS = (
-    "free shop", "free gift", "free reward", "daily gift", "redeem",
-    "code", "gift", "бесплат", "подарок", "უფასო", "საჩუქარ"
+    "free shop", "free gift", "free reward", "daily gift", "redeem", "code", "gift"
 )
 UPDATE_WORDS = (
-    "update", "brawl talk", "new brawler", "balance", "patch", "season",
-    "rework", "release", "обновлен", "новый бравлер", "განახლ"
+    "update", "brawl talk", "new brawler", "balance", "patch", "season", "rework", "release"
 )
 
 
@@ -56,7 +52,7 @@ def clean_text(text, max_len=160):
 
 
 def norm_key(title):
-    t = re.sub(r"[^a-z0-9\u10d0-\u10ff]+", "", title.lower())
+    t = re.sub(r"[^a-z0-9]+", "", title.lower())
     return "t:" + t[:70]
 
 
@@ -167,7 +163,12 @@ def is_relevant(item):
     link = item["link"].lower()
     if "reddit.com/r/brawlstars" in link:
         return True
-    return any(w in text for w in ("brawl stars", "brawl talk", "brawler", "supercell", "бравл", "ბრაულ"))
+    return any(w in text for w in ("brawl stars", "brawl talk", "brawler", "supercell"))
+
+
+def is_english_or_neutral(text):
+    # რუსული/კირილიცას ასოები არ უნდა იყოს
+    return not any("\u0400" <= ch <= "\u04FF" for ch in text)
 
 
 def send_to_discord(item):
@@ -190,11 +191,11 @@ def send_to_discord(item):
     if item["desc"] and item["desc"].lower() not in item["title"].lower():
         embed["description"] = item["desc"][:160]
     elif is_free:
-        embed["description"] = "უფასო შეთავაზება / საჩუქარი Brawl Stars-ში 🎁"
+        embed["description"] = "Free offer / gift in Brawl Stars 🎁"
     elif is_update:
-        embed["description"] = "ახალი განახლება ან სიახლე Brawl Stars-ზე 🔥"
+        embed["description"] = "New update or news about Brawl Stars 🔥"
     else:
-        embed["description"] = "ახალი ინფორმაცია Brawl Stars-დან 🎮"
+        embed["description"] = "New info from Brawl Stars 🎮"
 
     if item["img"]:
         embed["image"] = {"url": item["img"]}
@@ -228,7 +229,7 @@ def load_state():
                 raw_pending = list(data.get("pending", []))
                 for p in raw_pending:
                     dt = parse_date(p.get("date") or "")
-                    if is_today(dt):
+                    if is_today(dt) and is_english_or_neutral(p.get("title", "") + " " + p.get("desc", "")):
                         p["date"] = dt.isoformat()
                         pending.append(p)
             elif isinstance(data, list):
@@ -271,6 +272,8 @@ def main():
                     continue
                 if not is_today(item["date"]):
                     continue
+                if not is_english_or_neutral(item["title"] + " " + item["desc"]):
+                    continue
                 tk = norm_key(item["title"])
                 if item["id"] in seen_set or item["id"] in pending_ids:
                     continue
@@ -295,6 +298,8 @@ def main():
     for item in pending:
         dt = parse_date(item.get("date") or "")
         if not is_today(dt):
+            continue
+        if not is_english_or_neutral(item["title"] + " " + item["desc"]):
             continue
         if sent_count >= MAX_PER_RUN:
             remaining.append(item)
