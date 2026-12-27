@@ -5,12 +5,15 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-WEBHOOK = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+# ვებჰუკი ჩაშენებულია პირდაპირ კოდში
+WEBHOOK = "https://discord.com/api/webhooks/1586701574099697685/jGtiuLxpR5xrGLMxUKqXROLjfR9quhzeGCQCxpoMqkH4I3dYqc1Ei04Z50tYGmONK6Jk".strip()
+
 STATE_FILE = "state/seen.json"
 
 FEEDS = [
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22+update+OR+%22Brawl+Talk%22&hl=en-US&gl=US&ceid=US:en",
+    "https://news.google.com/rss/search?q=%22Brawl+Stars%22+site:brawlstars.com+OR+site:supercell.com&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=ru&gl=RU&ceid=RU:ru",
     "https://news.google.com/rss/search?q=%22Brawl+Stars%22&hl=ka&gl=GE&ceid=GE:ka",
     "https://www.reddit.com/r/Brawlstars/new/.rss",
@@ -31,12 +34,16 @@ def fetch(url):
 def parse_items(xml_data):
     items = []
     root = ET.fromstring(xml_data)
+
+    # RSS 2.0
     for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         guid = (item.findtext("guid") or link).strip()
         if title and link:
             items.append((guid, title, link))
+
+    # Atom (Reddit RSS)
     ns = {"a": "http://www.w3.org/2005/Atom"}
     for entry in root.findall(".//a:entry", ns):
         title = (entry.findtext("a:title", default="", namespaces=ns) or "").strip()
@@ -45,20 +52,27 @@ def parse_items(xml_data):
         guid = (entry.findtext("a:id", default=link, namespaces=ns) or link).strip()
         if title and link:
             items.append((guid, title, link))
+
     return items
 
 
 def send_to_discord(title, link):
+    text = f"**{title[:200]}**\n{link}"[:1900]
     payload = json.dumps({
         "username": "Brawl Stars News",
-        "content": f"**{title[:200]}**\n{link}"[:1900]
+        "content": text
     }).encode("utf-8")
+
     req = urllib.request.Request(
         WEBHOOK,
         data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0"
+        },
         method="POST",
     )
+
     try:
         with urllib.request.urlopen(req, timeout=25) as resp:
             return resp.status
@@ -69,18 +83,21 @@ def send_to_discord(title, link):
 
 def main():
     if not WEBHOOK or "/api/webhooks/" not in WEBHOOK:
-        raise RuntimeError("DISCORD_WEBHOOK_URL არასწორია ან არ არსებობს")
+        raise RuntimeError("ვებჰუკის ლინკი არასწორია")
 
     os.makedirs("state", exist_ok=True)
+
     seen_list = []
     first_run = not os.path.exists(STATE_FILE)
+
     if not first_run:
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
                     seen_list = [str(x) for x in data]
-        except Exception:
+        except Exception as e:
+            print(f"State read warning: {e}")
             seen_list = []
 
     seen_set = set(seen_list)
@@ -101,7 +118,9 @@ def main():
     if fetched_ok == 0:
         raise RuntimeError("ვერცერთი წყარო ვერ ჩაიტვირთა")
 
+    # ერთ გაშვებაზე მაქსიმუმ 6 ამბავი, რომ სპამი არ იყოს
     to_post = new_items[-6:] if (first_run or len(new_items) > 6) else new_items
+
     sent = 0
     for guid, title, link in reversed(to_post):
         try:
@@ -114,6 +133,7 @@ def main():
 
     updated_seen = seen_list + [g for g, _, _ in new_items if g not in set(seen_list)]
     updated_seen = updated_seen[-1000:]
+
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(updated_seen, f, ensure_ascii=False, indent=2)
 
