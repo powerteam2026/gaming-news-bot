@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: gaming-news
@@ -16,6 +17,8 @@ jobs:
   post:
     runs-on: ubuntu-latest
     steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
@@ -36,3 +39,12 @@ jobs:
             git pull --rebase
             git push
           fi
+
+      - name: Start next run
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wait=$(( 600 - ($(date +%s) - STARTED) ))
+          if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+          gh workflow run bot.yml --ref main -R "$GITHUB_REPOSITORY"
