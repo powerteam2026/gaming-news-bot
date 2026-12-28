@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 
-WEBHOOK = "https://discord.com/api/webhooks/1586704963910762589/WUafQi8yQ9GcJjROamAGHZVHUegJmKETYRjiRPFjplboaxwz3xfqO1tVN552b0cxrOxW"
+WEBHOOK = "https://discord.com/api/webhooks/1587209538371723399/L5wDgA1_JWJ2lPVGQfyjqT4PlZ3vKtRJP0W9XFuKoqhifh1fIJKjfH3vwoLwY8CkbQLV"
 
 STATE_FILE = "state/seen.json"
 MAX_PER_RUN = 5
